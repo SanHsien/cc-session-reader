@@ -120,3 +120,7 @@ powershell -NoProfile -File tools/build_dist.ps1 -Install
 ## 授權與來源
 
 本專案依 Apache License 2.0 授權。原始作品與上游來源詳見 [NOTICE.md](NOTICE.md)、[FORK.md](FORK.md) 與 [LICENSE](LICENSE)。
+
+---
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/SanHsien)
