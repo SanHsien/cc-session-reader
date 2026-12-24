@@ -28,6 +28,7 @@ const (
 	EventAssistantMessage EventKind = "assistant_message"
 	EventToolResult       EventKind = "tool_result"
 	EventNoise            EventKind = "noise"
+	EventDiscardedRecord  EventKind = "discarded_record"
 	EventCompactBoundary  EventKind = "compact_boundary"
 )
 
@@ -44,6 +45,7 @@ const (
 	ToolSkill           = "Skill"
 	ToolAskUserQuestion = "AskUserQuestion"
 	ToolSearch          = "ToolSearch"
+	ToolAdvisor         = "advisor"
 )
 
 type Event struct {
@@ -55,6 +57,10 @@ type Event struct {
 	Assistant *AssistantMessage
 	Tool      *ToolResult
 	Noise     *NoiseEvent
+	Discarded *DiscardedRecord
+
+	// TaskCompletion is the result reported separately from the tool's launch response.
+	TaskCompletion *ToolResult
 }
 
 type UserMessage struct {
@@ -174,6 +180,25 @@ type UserMessage struct {
 	// notice.
 	IsStopHookFeedback bool
 
+	// IsInvocationNotice marks the isMeta text Claude Code writes after a
+	// slash command that launches a published Artifact type ("`/design` was
+	// invoked: ..."). InvokedCommand is the command with its slash. The
+	// command's own arguments already appear in the command injection entry
+	// before it.
+	IsInvocationNotice bool
+	InvokedCommand     string
+
+	// UsageLimitNote is the value of the top-level "usageLimitNote" field
+	// Claude Code writes on the notes it injects around a usage limit:
+	// "wrap_up" when the limit is reached, "release" when it no longer
+	// applies. Empty on every other message.
+	UsageLimitNote string
+
+	// IsAutoContinuation marks an entry whose origin.kind is
+	// "auto-continuation": the prompt Claude Code sends by itself to resume
+	// work, after a permission was granted or after a usage limit reset.
+	IsAutoContinuation bool
+
 	// PromptSource carries the top-level "promptSource" field Claude Code
 	// (CLI >= 2.1.165) writes on some user entries (see the PromptSource*
 	// constants). Empty when the field is absent: older CLI versions never
@@ -242,7 +267,8 @@ func (u UserMessage) IsCompactedHarnessInjection() bool {
 		u.IsForkBoilerplate || u.IsNoVisibleOutputNudge ||
 		u.IsWorkflowUserRequest || u.IsWorkflowComputedTask ||
 		u.IsHandbackNudge || u.IsStructuredOutputNudge ||
-		u.IsCutOffResumeNudge || u.IsStopHookFeedback
+		u.IsCutOffResumeNudge || u.IsStopHookFeedback ||
+		u.IsInvocationNotice || u.UsageLimitNote != "" || u.IsAutoContinuation
 }
 
 // CountsAsTurn reports whether this message starts a unit of agent work: an
@@ -274,6 +300,10 @@ func (u UserMessage) IsCompactedHarnessInjection() bool {
 // not describe a round already underway. IsHandbackNudge,
 // IsStructuredOutputNudge, and IsCutOffResumeNudge count for the same
 // reason — each demands a new response, not a report of one already given.
+//
+// IsInvocationNotice, UsageLimitNote and IsAutoContinuation keep counting as
+// they did when they were still read as plain messages: classifying them was
+// a labelling fix, and no sample measures what follows them.
 //
 // IsMidTurnUserMessage is false: the harness's own wording says the message
 // "arrives ... within the running turn," so it does not start a new one —
@@ -312,7 +342,8 @@ func (u UserMessage) CountsAsTurn() bool {
 	if u.IsTeammateMessage || u.IsTaskNotification || u.IsCompactionSummary ||
 		u.IsCoordinatorMessage || u.IsForkBoilerplate || u.IsNoVisibleOutputNudge ||
 		u.IsWorkflowComputedTask || u.IsHandbackNudge || u.IsStructuredOutputNudge ||
-		u.IsCutOffResumeNudge || u.IsStopHookFeedback {
+		u.IsCutOffResumeNudge || u.IsStopHookFeedback ||
+		u.IsInvocationNotice || u.UsageLimitNote != "" || u.IsAutoContinuation {
 		return true
 	}
 	return !u.IsCommandNoise &&
@@ -333,6 +364,13 @@ type Usage struct {
 	CacheCreationInputTokens int
 	CacheReadInputTokens     int
 	OutputTokens             int
+
+	// CacheWrite5mTokens and CacheWrite1hTokens split CacheCreationInputTokens
+	// by cache TTL. Both are 0 when the transcript has no TTL breakdown, and
+	// their sum can fall short of CacheCreationInputTokens when part of the
+	// write is unclassified.
+	CacheWrite5mTokens int
+	CacheWrite1hTokens int
 }
 
 // ContextTokens returns the total context window size for this API call:
@@ -348,7 +386,9 @@ func (u *Usage) Equal(other *Usage) bool {
 	return u.InputTokens == other.InputTokens &&
 		u.CacheCreationInputTokens == other.CacheCreationInputTokens &&
 		u.CacheReadInputTokens == other.CacheReadInputTokens &&
-		u.OutputTokens == other.OutputTokens
+		u.OutputTokens == other.OutputTokens &&
+		u.CacheWrite5mTokens == other.CacheWrite5mTokens &&
+		u.CacheWrite1hTokens == other.CacheWrite1hTokens
 }
 
 type AssistantMessage struct {
@@ -356,6 +396,11 @@ type AssistantMessage struct {
 	Thinking []string
 	ToolUses []ToolUse
 	Usage    *Usage
+
+	// IsAPIError marks a message Claude Code wrote itself to report a failed
+	// API call or a usage limit (top-level isApiErrorMessage). Its Text is
+	// the error, not something the model said.
+	IsAPIError bool
 }
 
 type ToolUse struct {
@@ -419,6 +464,11 @@ type ToolResult struct {
 	Success   bool
 	Text      string
 	RawName   string
+	// PersistedOutputPath is the file recorded by the harness when Text is only a Bash preview.
+	PersistedOutputPath string
+	// HandbackAgentID links an Agent launch or completion to a report delivered separately.
+	HandbackAgentID  string
+	IsHandbackNotice bool
 
 	// DiffStat carries the parsed structuredPatch summary for a successful
 	// Edit/Write result (ADR-003 decision 3), computed by the codec from
@@ -454,11 +504,10 @@ func (r ToolResult) Status() string {
 }
 
 const (
-	// successExcerptMaxRunes bounds the one-line summary shown after a
-	// successful result, where the reader mainly wants a glance, not detail.
-	successExcerptMaxRunes = 80
-	// failureExcerptMaxRunes is wider than the success budget (ADR-003):
-	// errors are the content least safe to drop from the compact summary.
+	// successExcerptMaxRunes aligns the single-line summary budget with failure
+	// excerpts (200 runes covers >92% of real first lines without multi-line bloat).
+	successExcerptMaxRunes = 200
+	// failureExcerptMaxRunes is the single-line fallback budget.
 	failureExcerptMaxRunes = 200
 )
 
@@ -472,11 +521,23 @@ const (
 // visually separable.
 func (r ToolResult) Summary() string {
 	if r.Success {
+		if r.IsHandbackNotice {
+			return ""
+		}
 		if diff := r.diffSummary(); diff != "" {
 			return diff
 		}
 		switch r.RawName {
-		case ToolRead, ToolWrite, ToolEdit, ToolAgent:
+		case ToolRead, ToolWrite, ToolEdit:
+			return ""
+		case ToolAgent:
+			trimmed := strings.TrimSpace(r.Text)
+			if strings.HasPrefix(trimmed, "Spawned successfully.") || strings.HasPrefix(trimmed, "Async agent launched successfully.") {
+				return ""
+			}
+			if excerpt := firstMeaningfulSuccessLine(r.Text, failureExcerptMaxRunes); excerpt != "" {
+				return fmt.Sprintf(" -> %s", excerpt)
+			}
 			return ""
 		}
 		if excerpt := firstMeaningfulSuccessLine(r.Text, successExcerptMaxRunes); excerpt != "" {
@@ -622,7 +683,28 @@ func firstMeaningfulLine(text string, maxRunes int, isNoise func(string) bool) s
 }
 
 type NoiseEvent struct {
-	Text string
+	Text           string
+	HandbackReport *HandbackReport
+}
+
+type HandbackReport struct {
+	AgentID string
+	Text    string
+}
+
+// DiscardedRecord describes a transcript record whose type is neither
+// conversation nor listed noise, so the reader dropped it. It exists only so
+// `audit` can show what was dropped; the event carries no Timestamp so it
+// cannot be taken for the session's first or last event.
+type DiscardedRecord struct {
+	// Chars is the rune count of the whole JSONL line.
+	Chars int
+	// HasMessageRole is true when the record carries message.role, the shape
+	// a conversation record has.
+	HasMessageRole bool
+	// IsKnown is true when the type is a recognized non-conversation type
+	// (a request copy or metadata) that is safe to drop.
+	IsKnown bool
 }
 
 func Truncate(s string, maxRunes int) string {

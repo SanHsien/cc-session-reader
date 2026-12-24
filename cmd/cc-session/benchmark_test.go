@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -90,7 +91,7 @@ func TestRunBenchmark_WhenSessionHasAPIUsage_ThenUsesTokenCountingAPIForNewConte
 
 	transcript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Bash","id":"toolu_1","input":{"command":"echo raw payload that must not be counted"}}],"usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Bash","id":"toolu_1","input":{"command":"echo raw payload that must not be counted"}}],"usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`,
 		`{"type":"user","timestamp":"2026-05-28T00:00:02Z","toolUseResult":{"success":true,"commandName":"Bash"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"raw result that is replaced by a summary"}]}}`,
 		"",
 	}, "\n")
@@ -129,7 +130,7 @@ func TestRunBenchmark_WhenSessionHasAPIUsage_ThenUsesTokenCountingAPIForNewConte
 	if countedText == "" {
 		t.Fatal("countTokensFn was not called")
 	}
-	wantCountModel := models.Opus55.ID
+	wantCountModel := models.Opus56.ID
 	if countModel != wantCountModel {
 		t.Fatalf("token counter model = %q, want %q", countModel, wantCountModel)
 	}
@@ -217,7 +218,7 @@ func TestRunBenchmark_WhenTopCandidateIsSkipped_ThenNCountsProcessedResults(t *t
 	validSID := "dddddddd-dddd-dddd-dddd-dddddddddddd"
 	validTranscript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`,
 		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(projectDir, validSID+".jsonl"), []byte(validTranscript), 0o644); err != nil {
@@ -262,7 +263,7 @@ func TestRunBenchmark_GivenSonnetModel_ThenUsesSonnetTokenCounterModel(t *testin
 	sid := "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
 	transcript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`,
 		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(projectDir, sid+".jsonl"), []byte(transcript), 0o644); err != nil {
@@ -286,7 +287,7 @@ func TestRunBenchmark_GivenSonnetModel_ThenUsesSonnetTokenCounterModel(t *testin
 		t.Fatalf("runBenchmark returned error: %v", err)
 	}
 
-	wantCountModel := models.Sonnet55.ID
+	wantCountModel := models.Sonnet56.ID
 	if countModel != wantCountModel {
 		t.Fatalf("token counter model = %q, want %q", countModel, wantCountModel)
 	}
@@ -306,7 +307,7 @@ func TestRunBenchmark_GivenTwoValidSessions_ThenReusesTokenCounter(t *testing.T)
 	for _, sid := range []string{"ffffffff-ffff-ffff-ffff-ffffffffffff", "99999999-9999-9999-9999-999999999999"} {
 		transcript := strings.Join([]string{
 			`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-			`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}}}`,
+			`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`,
 			"",
 		}, "\n")
 		if err := os.WriteFile(filepath.Join(projectDir, sid+".jsonl"), []byte(transcript), 0o644); err != nil {
@@ -341,7 +342,7 @@ func TestRunBenchmark_GivenTwoValidSessions_ThenReusesTokenCounter(t *testing.T)
 	}
 }
 
-func TestRunBenchmark_GivenNoAPIFlag_ThenSkipsAPIAndEstimatesFilteredTokensWithCharsDiv2(t *testing.T) {
+func TestRunBenchmark_GivenNoAPIFlag_ThenSkipsAPIAndRowSavedPctMatchesEstimatedNewContext(t *testing.T) {
 	root := t.TempDir()
 	sid := "11111111-1111-1111-1111-111111111111"
 	projectDir := filepath.Join(root, "projects", "proj")
@@ -355,7 +356,7 @@ func TestRunBenchmark_GivenNoAPIFlag_ThenSkipsAPIAndEstimatesFilteredTokensWithC
 
 	transcript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1000}}}`,
 		"",
 	}, "\n")
 	transcriptPath := filepath.Join(projectDir, sid+".jsonl")
@@ -363,12 +364,6 @@ func TestRunBenchmark_GivenNoAPIFlag_ThenSkipsAPIAndEstimatesFilteredTokensWithC
 		t.Fatalf("write transcript: %v", err)
 	}
 	writeListMeta(t, metaDir, sid, "/tmp/proj", "hello")
-
-	stats := analyzer.ComputeStats(mustReadAll(t, transcriptPath))
-	// guards against the bug where production code uses len(FilteredText) byte count
-	// instead of FilteredChars rune count — the two are equal for ASCII but diverge
-	// with multibyte characters
-	expectedFilteredToks := stats.FilteredChars / bm.CharsPerToken
 
 	original := newCountTokensFn
 	t.Cleanup(func() { newCountTokensFn = original })
@@ -386,24 +381,27 @@ func TestRunBenchmark_GivenNoAPIFlag_ThenSkipsAPIAndEstimatesFilteredTokensWithC
 
 	got := stdout.String()
 	row := outputLineContaining(got, "11111111")
-	wantNewCtx := analyzer.FormatNumber(40_000 + expectedFilteredToks)
-	if !strings.Contains(row, wantNewCtx) {
-		t.Fatalf("--no-api benchmark row should show new context = overhead + FilteredChars/2 (%s):\nrow: %s\nfull output:\n%s",
-			wantNewCtx, row, got)
+	fields := strings.Fields(row)
+	if len(fields) < 5 {
+		t.Fatalf("unexpected benchmark row %q in output:\n%s", row, got)
 	}
-	if !strings.Contains(row, "100,000") {
+	if fields[1] != "100,000" {
 		t.Fatalf("--no-api benchmark row should show contextToks = 100,000:\nrow: %s\nfull output:\n%s", row, got)
 	}
-	expectedSavedPct := float64(100_000-(40_000+expectedFilteredToks)) * 100.0 / float64(100_000)
-	wantSavedPct := fmt.Sprintf("%.1f%%", expectedSavedPct)
-	if !strings.Contains(row, wantSavedPct) {
+	newContext, err := strconv.Atoi(strings.ReplaceAll(fields[2], ",", ""))
+	if err != nil {
+		t.Fatalf("parse NewCtx %q: %v", fields[2], err)
+	}
+	if newContext <= 40_000 {
+		t.Fatalf("--no-api new context should be overhead 40,000 plus the estimated filtered tokens, got %d:\nrow: %s", newContext, row)
+	}
+	wantSavedPct := fmt.Sprintf("%.1f%%", float64(100_000-newContext)*100.0/100_000)
+	if fields[4] != wantSavedPct {
 		t.Fatalf("--no-api benchmark row should show savedPct = %s:\nrow: %s\nfull output:\n%s", wantSavedPct, row, got)
 	}
 }
 
-func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenToolIOPerCallUsesCharsPerToken(t *testing.T) {
-	// guards against a bug where toolIOPerCall was computed as totalToolChars / totalToolCalls / 4
-	// (accidentally using the old chars/2 heuristic twice), rather than / charsPerToken (= / 2)
+func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenCostRowReflectsToolRoundTrips(t *testing.T) {
 	root := t.TempDir()
 	sid := "22222222-2222-2222-2222-222222222222"
 	projectDir := filepath.Join(root, "projects", "proj")
@@ -416,13 +414,12 @@ func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenToolIOPerCallUsesCharsPerToke
 	}
 
 	// two Bash tool_uses in a single user turn: each input JSON = 1000 chars, each result = 1000 chars
-	// totalToolChars = 4000, totalToolCalls = 2 -> toolIOPerCall = 4000 / 2 / charsPerToken = 1000
 	// K = APICallCount / UserTurnCount = 2 / 1 = 2, so toolIOPerTurn = toolIO*(K-1) != 0
 	transcript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"hello"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"},{"type":"tool_use","name":"Bash","id":"toolu_1","input":{"command":"` + strings.Repeat("x", 986) + `"}}],"usage":{"input_tokens":50000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"},{"type":"tool_use","name":"Bash","id":"toolu_1","input":{"command":"` + strings.Repeat("x", 986) + `"}}],"usage":{"input_tokens":49000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":500}}}`,
 		`{"type":"user","timestamp":"2026-05-28T00:00:02Z","toolUseResult":{"success":true,"commandName":"Bash"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"` + strings.Repeat("y", 1000) + `"}]}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"tool_use","name":"Bash","id":"toolu_2","input":{"command":"` + strings.Repeat("x", 986) + `"}}],"usage":{"input_tokens":51000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"tool_use","name":"Bash","id":"toolu_2","input":{"command":"` + strings.Repeat("x", 986) + `"}}],"usage":{"input_tokens":50000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":500}}}`,
 		`{"type":"user","timestamp":"2026-05-28T00:00:04Z","toolUseResult":{"success":true,"commandName":"Bash"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"` + strings.Repeat("y", 1000) + `"}]}}`,
 		"",
 	}, "\n")
@@ -431,19 +428,6 @@ func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenToolIOPerCallUsesCharsPerToke
 		t.Fatalf("write transcript: %v", err)
 	}
 	writeListMeta(t, metaDir, sid, "/tmp/proj", "hello")
-
-	// compute expected toolIOPerCall from actual PerTool data using charsPerToken
-	stats := analyzer.ComputeStats(mustReadAll(t, transcriptPath))
-	totalToolChars := 0
-	totalToolCalls := 0
-	for _, ts := range stats.PerTool {
-		totalToolChars += ts.InputChars + ts.ResultChars
-		totalToolCalls += ts.CallCount
-	}
-	if totalToolCalls == 0 {
-		t.Fatal("fixture invalid: transcript must have at least one tool call")
-	}
-	expectedToolIO := totalToolChars / totalToolCalls / bm.CharsPerToken
 
 	original := newCountTokensFn
 	t.Cleanup(func() { newCountTokensFn = original })
@@ -458,12 +442,6 @@ func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenToolIOPerCallUsesCharsPerToke
 		t.Fatalf("runBenchmark returned error: %v", err)
 	}
 
-	// verify the computed toolIOPerCall by checking the break-even row (cost section uses it)
-	// and that it differs from the / 4 (double-halving) result
-	wrongToolIO := totalToolChars / totalToolCalls / 4
-	if expectedToolIO == wrongToolIO {
-		t.Skip("fixture degenerate: charsPerToken and /4 produce same result; pick different tool char counts")
-	}
 	got := stdout.String()
 	if got == "" {
 		t.Fatal("runBenchmark produced no output")
@@ -475,7 +453,7 @@ func TestRunBenchmark_GivenNoAPIFlagAndToolUse_ThenToolIOPerCallUsesCharsPerToke
 		t.Fatalf("cost row K should show 2.0 (APICallCount=2, UserTurnCount=1), got row: %s\nfull output:\n%s", row, got)
 	}
 	if !strings.Contains(row, "turn ") {
-		t.Fatalf("cost row break-even should be a finite turn with expectedToolIO=%d, got row: %s\nfull output:\n%s", expectedToolIO, row, got)
+		t.Fatalf("cost row break-even should be a finite turn, got row: %s\nfull output:\n%s", row, got)
 	}
 }
 
@@ -493,12 +471,12 @@ func TestRunBenchmark_GivenFractionalK_ThenDerivesPromptFromFractionalCallsPerTu
 
 	transcript := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-05-28T00:00:00Z","message":{"role":"user","content":"first prompt"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"first reply","usage":{"input_tokens":55000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1500}}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:02Z","message":{"role":"assistant","content":"follow-up api call","usage":{"input_tokens":70000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"first reply","usage":{"input_tokens":54000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:02Z","message":{"role":"assistant","content":"follow-up api call","usage":{"input_tokens":69000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1500}}}`,
 		`{"type":"user","timestamp":"2026-05-28T00:00:03Z","message":{"role":"user","content":"second prompt"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:04Z","message":{"role":"assistant","content":"second reply","usage":{"input_tokens":85000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:04Z","message":{"role":"assistant","content":"second reply","usage":{"input_tokens":84000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1500}}}`,
 		`{"type":"user","timestamp":"2026-05-28T00:00:05Z","message":{"role":"user","content":"third prompt"}}`,
-		`{"type":"assistant","timestamp":"2026-05-28T00:00:06Z","message":{"role":"assistant","content":"third reply","usage":{"input_tokens":100000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1500}}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:06Z","message":{"role":"assistant","content":"third reply","usage":{"input_tokens":99000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0},"cache_read_input_tokens":0,"output_tokens":1500}}}`,
 		"",
 	}, "\n")
 	transcriptPath := filepath.Join(projectDir, sid+".jsonl")

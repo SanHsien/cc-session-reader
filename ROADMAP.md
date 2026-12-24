@@ -9,7 +9,7 @@
 ## 近期：可以直接動手
 | 項目 | 為什麼 | 驗收方式 | 建議執行者 | 證據 |
 | --- | --- | --- | --- | --- |
-| （目前沒有） | | | | |
+| 補上游 v0.1.94 文件的另一語言鏡像 | `benchmark.md`、`adr-003`、`adr-008`、`adr-010-drift-scan`、`adr-011` 有上游新內容，鏡像還是舊的或不存在 | 兩種語言段落逐節對得上，`python tools/check_links.py` 通過 | Claude | [docs/fork/DECISIONS.md](docs/fork/DECISIONS.md) 2026-12-25 |
 
 ## 中期：等條件成立再做
 | 項目 | 觸發條件 | 驗收方式 | 建議執行者 | 證據 |

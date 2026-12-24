@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Mapleeeeeeeeeee/cc-session-reader/internal/session"
 )
@@ -59,6 +60,31 @@ var noiseTypes = map[string]bool{
 	"fork-context-ref": true,
 }
 
+// conversationTypes are the only entry types that can be conversation. Any
+// other type is dropped even when it carries message.role, because Claude
+// Code keeps adding message-bearing records that are not conversation (since
+// 2.1.300, api-request-blob holds a copy of the API request content, which
+// would print every message a second time). Do not list such a type in
+// noiseTypes either: noise counts toward the raw side of stats, and a copy
+// of content already in the transcript would inflate the savings ratio.
+var conversationTypes = map[string]bool{
+	"user":      true,
+	"assistant": true,
+}
+
+// knownNonConversationTypes are dropped types seen in real transcripts that
+// are request copies or metadata. `audit` reports every other dropped type as
+// unknown, and flags one that carries message.role as possibly a new
+// conversation type. Seen since CLI 2.1.300 (2026-10-16); only
+// api-request-blob carries a message.
+var knownNonConversationTypes = map[string]bool{
+	"api-request-blob":  true,
+	"api-request":       true,
+	"api-request-shape": true,
+	"session-owner":     true,
+	"tools-used":        true,
+}
+
 func ReadFile(path string, handle func(session.Event) error) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -66,10 +92,8 @@ func ReadFile(path string, handle func(session.Event) error) error {
 	}
 	defer f.Close()
 
-	// toolCalls accumulates tool_use_id -> tool call info across the
-	// sequential read, scoped to this file. See parseLineWithToolCalls for why
-	// this state can't live inside the stateless public ParseLine.
 	toolCalls := map[string]toolCallInfo{}
+	queuedMessages := queuedUserMessages{}
 	reader := bufio.NewReader(f)
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -85,7 +109,7 @@ func ReadFile(path string, handle func(session.Event) error) error {
 			}
 			continue
 		}
-		event, ok, parseErr := parseLineWithToolCalls(line, toolCalls)
+		event, ok, parseErr := parseTranscriptLine(line, toolCalls, queuedMessages)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -110,8 +134,14 @@ func ReadAll(path string) ([]session.Event, error) {
 	return events, err
 }
 
+// ParseLine returns no event for a record the reader drops, including a
+// discarded record: those events exist only for ReadFile's callers.
 func ParseLine(line []byte) (session.Event, bool, error) {
-	return parseLineWithToolCalls(line, nil)
+	event, ok, err := parseTranscriptLine(line, nil, nil)
+	if event.Kind == session.EventDiscardedRecord {
+		return session.Event{}, false, err
+	}
+	return event, ok, err
 }
 
 // toolCallInfo is the per-tool_use state ReadFile threads across the
@@ -125,7 +155,7 @@ type toolCallInfo struct {
 	SkillArgs string
 }
 
-// parseLineWithToolCalls is ParseLine's implementation, extended with the
+// parseTranscriptLine is ParseLine's implementation, extended with the
 // tool_use_id -> tool call info state ReadFile accumulates across a
 // sequential read. Real transcripts carry no commandName/agentType field on
 // Bash/Edit/Write/Read toolUseResults — the tool name only exists on the
@@ -136,7 +166,7 @@ type toolCallInfo struct {
 // ParseLine keeps its public, stateless single-line contract by passing
 // toolCalls=nil, under which both fall back to their text-based paths only,
 // same as before this fix.
-func parseLineWithToolCalls(line []byte, toolCalls map[string]toolCallInfo) (session.Event, bool, error) {
+func parseTranscriptLine(line []byte, toolCalls map[string]toolCallInfo, queuedMessages queuedUserMessages) (session.Event, bool, error) {
 	var raw rawEntry
 	if err := json.Unmarshal(line, &raw); err != nil {
 		return session.Event{}, false, fmt.Errorf("parse transcript line: %w", err)
@@ -146,31 +176,56 @@ func parseLineWithToolCalls(line []byte, toolCalls map[string]toolCallInfo) (ses
 		RawType:   raw.Type,
 	}
 
-	if raw.Type == "system" && raw.Subtype == "compact_boundary" {
+	if raw.Type == recordTypeSystem && raw.Subtype == systemSubtypeCompaction {
 		event.Kind = session.EventCompactBoundary
 		return event, true, nil
 	}
 
-	if raw.Message == nil {
-		if noiseTypes[raw.Type] {
-			event.Kind = session.EventNoise
-			event.Noise = &session.NoiseEvent{Text: raw.extractAllText()}
-			return event, true, nil
-		}
-		return session.Event{}, false, nil
-	}
-
 	if noiseTypes[raw.Type] {
+		var queued *rawQueuedCommand
+		if raw.Type == "attachment" {
+			queued = decodeQueuedCommand(raw.Attachment)
+		}
+		if queued != nil {
+			if prompt := queued.humanPrompt(); strings.TrimSpace(prompt) != "" {
+				if queuedMessages.record(true, raw.UUID, queued.SourceUUID, queued.DeliveryID) {
+					return session.Event{}, false, nil
+				}
+				event.Kind = session.EventUserMessage
+				event.User = &session.UserMessage{Text: prompt, PromptSource: session.PromptSourceQueued}
+				return event, true, nil
+			}
+		}
 		event.Kind = session.EventNoise
 		event.Noise = &session.NoiseEvent{Text: raw.extractAllText()}
+		if queued != nil {
+			event.Noise.HandbackReport = queued.handbackReport()
+			event.TaskCompletion = queued.taskCompletion()
+		}
 		return event, true, nil
+	}
+
+	if !conversationTypes[raw.Type] {
+		return session.Event{
+			Kind:    session.EventDiscardedRecord,
+			RawType: raw.Type,
+			Discarded: &session.DiscardedRecord{
+				Chars:          utf8.RuneCount(bytes.TrimSpace(line)),
+				HasMessageRole: raw.Message != nil && raw.Message.Role != "",
+				IsKnown:        knownNonConversationTypes[raw.Type],
+			},
+		}, true, nil
+	}
+
+	if raw.Message == nil {
+		return session.Event{}, false, nil
 	}
 
 	if len(raw.ToolUseResult) > 0 {
 		toolResult := raw.toToolResult(toolCalls)
 		event.Kind = session.EventToolResult
 		event.Tool = &toolResult
-		if answer := extractUserAnswer(raw.Message.Blocks); answer != "" {
+		if answer := extractUserAnswer(raw.Message.Blocks, toolResult.RawName, raw.ToolUseResult); answer != "" {
 			event.User = &session.UserMessage{Text: answer, IsAnswer: true}
 		}
 		return event, true, nil
@@ -186,6 +241,8 @@ func parseLineWithToolCalls(line []byte, toolCalls map[string]toolCallInfo) (ses
 		if classified := classifyCompactionSummaryByField(text, raw.IsCompactSummary); classified != nil {
 			event.User = classified
 		} else if classified := classifyContinuePrompt(text, raw.IsMeta); classified != nil {
+			event.User = classified
+		} else if classified := classifyInjectedUserMessage(text, raw.harnessMarkerFields); classified != nil {
 			event.User = classified
 		} else if classified := classifySkillInjectionByLink(text, raw.IsMeta, raw.SourceToolUseID, toolCalls); classified != nil {
 			event.User = classified
@@ -204,9 +261,22 @@ func parseLineWithToolCalls(line []byte, toolCalls map[string]toolCallInfo) (ses
 		if session.IsHumanPromptSource(raw.PromptSource) && event.User.IsClassifiedAsHarness() {
 			event.User = &session.UserMessage{Text: text, PromptSource: raw.PromptSource}
 		}
+		if event.User.IsTaskNotification {
+			event.TaskCompletion = session.ParseTaskCompletion(text)
+		}
+		if !event.User.IsClassifiedAsHarness() && raw.PromptSource != session.PromptSourceSystem && queuedMessages.record(false, raw.UUID, raw.DeliveryID) {
+			return session.Event{}, false, nil
+		}
 		return event, true, nil
 	case "assistant":
+		if block, ok := raw.Message.advisorToolResultBlock(); ok {
+			toolResult := block.toAdvisorToolResult()
+			event.Kind = session.EventToolResult
+			event.Tool = &toolResult
+			return event, true, nil
+		}
 		assistant := raw.Message.Assistant()
+		assistant.IsAPIError = raw.IsAPIErrorMessage
 		if strings.TrimSpace(assistant.Text) == "" && len(assistant.ToolUses) == 0 && len(assistant.Thinking) == 0 {
 			return session.Event{}, false, nil
 		}
@@ -229,6 +299,29 @@ func parseLineWithToolCalls(line []byte, toolCalls map[string]toolCallInfo) (ses
 	default:
 		return session.Event{}, false, nil
 	}
+}
+
+// queuedUserMessages tracks whether a message ID was seen on a queued attachment.
+type queuedUserMessages map[string]bool
+
+// record returns true when these IDs identify an already rendered queued message.
+func (messages queuedUserMessages) record(isQueued bool, ids ...string) bool {
+	if messages == nil {
+		return false
+	}
+	isDuplicate := false
+	// A record may use the same ID for more than one field.
+	for _, id := range ids {
+		if wasQueued, seen := messages[id]; seen && (isQueued || wasQueued) {
+			isDuplicate = true
+		}
+	}
+	for _, id := range ids {
+		if id != "" {
+			messages[id] = isQueued || messages[id]
+		}
+	}
+	return isDuplicate
 }
 
 // Codec implements session.TranscriptReader for Claude Code JSONL transcripts.
@@ -272,6 +365,8 @@ const requestInterruptedPrefix = "[Request interrupted by user"
 // its text normalization across string vs. block-array content) stays a
 // single source of truth shared with the full parse path in classify.go.
 type headerLine struct {
+	harnessMarkerFields
+
 	Type      string      `json:"type"`
 	Timestamp string      `json:"timestamp"`
 	Message   *rawMessage `json:"message"`
@@ -330,6 +425,9 @@ func (Codec) ScanHeader(path string) (*session.HeaderInfo, error) {
 		}
 		if classified := classifyHarnessUserMessage(text); classified != nil {
 			captureCommandFallback(&commandFallback, text)
+			continue
+		}
+		if classifyInjectedUserMessage(text, h.harnessMarkerFields) != nil {
 			continue
 		}
 		trimmed := strings.TrimSpace(text)

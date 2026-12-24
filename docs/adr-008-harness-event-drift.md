@@ -76,6 +76,68 @@ Reader 靠比對字面字串認出 Claude Code 寫進 transcript 的事件。那
 - 壓縮續接前面多了 `<artifact-content-authored-by-others/>` 標籤（2.1.274），
   連同另外兩個分錯的樣本，見第 7 項。
 
+**追加樣本（2026-11-14）**：CLI 2.1.300（2026-10-16）起，transcript 多了 `api-request-blob` entry：
+`{"type":"api-request-blob","sessionId":…,"hash":…,"message":{"role":"user|assistant|system","content":[…]}}`，
+是 API request 內容的存檔副本，沒有 `timestamp`、`uuid`、`promptSource`。
+`parseLineWithToolCalls` 原本的判定是「不在 `noiseTypes`、又帶 `message.role` 就是對話」，
+所以 `read` 把每則使用者訊息、assistant 文字、tool call 印兩次（第二次時間戳是 `[??:??:??]`），
+`stats` 的 tool 呼叫數也跟著灌大（真實 session `508ba9cb`：Bash 199 → 136 次，`read` 輸出 306,899 → 195,271 位元組）。
+
+決定：對話的判定從排除清單改成正面表列，只有頂層 `type` 是 `user` 或 `assistant` 的 entry 才可能是對話（`conversationTypes`），
+其餘 type 一律不產生對話事件。依據是掃本機 6,893 個 transcript（2026-07-01 至今）：帶 `message.role` 的 entry 只有
+`user`（262,192 筆）、`assistant`（425,581 筆）、`api-request-blob`（54,172 筆）三種，
+沒有 type 與 role 不一致的對話 entry，也沒有 type 是 user/assistant 卻缺 `message.role` 的。
+
+這跟第 1 項不改成「反向白名單」的取捨不同邊。第 1 項擔心的是 `noiseTypes` 反過來列要解析的型別，
+一個真的帶對話內容的新型別會被靜默吃掉。這次的實測是反方向的失敗：排除清單每遇到一種新的帶 `message` 的 entry 就漏一次，
+而且漏的結果是對話重複輸出，使用者看得到。掃描範圍內 CLI 寫對話只用 `user` 和 `assistant` 兩個型別，窮舉得出來，
+所以對話這一側用正面表列。如果日後 CLI 另外開了一個對話型別，這份清單不認得它，它的對話會被丟掉；
+丟掉的紀錄由 `cc-session audit` 的「Dropped record types」區段列出，所以這個缺口看得到（見下段）。
+`noiseTypes` 仍是手寫清單，只負責記帳（`system_noise`），第 1 項對它的處理不變。
+
+`api-request-blob` 刻意不加進 `noiseTypes`：它是 transcript 裡已有內容的副本，記成 noise 會讓它的全文進 raw 字數，
+卻不進 filtered，「節省比例」會因為重複計入而虛高。不在兩份清單裡的 type 不計入 `stats` 的 raw 與 filtered。
+
+被丟掉的紀錄不是無聲消失：reader 對每筆不是 `user`／`assistant`、也不在 `noiseTypes` 的紀錄產生一個
+`EventDiscardedRecord` 事件（只帶 type、整行字數、是否帶 `message.role`、是否為已知 type），
+只有 `audit` 讀它，`read`、`stats`、`benchmark`、`inject` 都不處理這個事件種類，輸出與數字不變。
+`audit` 依 type 列出筆數、字數與帶 `message.role` 的筆數。已知的請求副本與中繼資料
+（`knownNonConversationTypes`：`api-request-blob`、`api-request`、`api-request-shape`、`session-owner`、`tools-used`）
+標為已知；不在已知清單、又帶 `message.role` 的 type 標 `ATTENTION`，可能是新的對話型別，排在最前面。
+已知清單同樣是手寫的，新的無害 type 出現時會先以未知型別被列出，確認後再補進清單。
+
+**追加樣本（2026-11-14，harness 自己寫的文字）**：v0.1.84 的 `read` 把四種 harness 自己寫的文字印成 `user:` 或 `assistant:`。
+掃本機 6,813 個 transcript（2026-07-01 至今，含 subagent 層）找到的形狀：
+
+| 形狀 | 結構欄位 | 則數 | 呈現 | 算 turn |
+|---|---|---:|---|---|
+| `` `/design` was invoked: …`` | `isMeta` + `turnCompanion`，沒有 `sourceToolUseID` | 4 | `[invoked: /design]` | 是 |
+| `[Usage limit reached; …` / `[Earlier usage-limit notes no longer app…` | `usageLimitNote`（`wrap_up` 16、`release` 15） | 31 | `[usage limit note: wrap_up]` | 是 |
+| `Permission granted for …`、`Your claude.ai usage limit has reset…`、`You can continue now…` | `origin.kind = "auto-continuation"` | 7 | `[auto-continue]` | 是 |
+| `API Error: …`、`You've hit your N-hour limit · resets …`、`Login expired …` | assistant 的 `isApiErrorMessage: true`（model 都是 `<synthetic>`） | 636 | `[api error] <原文>` | 不適用 |
+
+- 前三種比照第 2 項歸為 harness 並壓成短標記，偵測優先看結構欄位。`/design` 通知沒有專屬欄位，
+  比對條件是 `isMeta` 加上開頭句型 `` `/<指令>` was invoked: ``。只有 `isMeta` 不夠，ADR-009 否決過；
+  只有句型也不夠，使用者自己打這句話時不會帶 `isMeta`。指令名稱不寫死 `/design`：本機只看到 `/design`，
+  句型是 harness 的，換成別的 Artifact 類型指令時不必再改。通知內文的「The brief:」後面是使用者的需求，
+  但同一份需求已經在前一筆 command injection 的 `<command-args>` 裡，所以通知整段壓掉不損失資訊。
+- `list` 的預覽（`ScanHeader`）跳過這三種，原本 `/design` 的通知會變成 session 的預覽文字。
+  兩條路徑共用 `classifyInjectedUserMessage`，欄位定義收在 `harnessMarkerFields`。
+- 這三種的 turn 判定維持分類前的結果（都算）：它們原本是一般訊息，預設就算。
+  `turnCompanion` 的語意是「這筆不是發起這一輪的」，暗示 `/design` 通知與 usage-limit 通知不該算，
+  但沒有逐種量測「啟動一輪」的比例，也牽涉上面「沒有解決的」那段 slash command 的 turn 歸屬，
+  這次只修標籤，不動 K。
+- API 錯誤訊息只認 `isApiErrorMessage`，不認 `model: "<synthetic>"`。本機另有 60 則 `<synthetic>` 訊息帶
+  `isApiErrorMessage: false`，其中 39 則是 `No response requested.`，其餘 21 則是長篇的實質回答
+  （讀開頭的樣本像是側問的回覆）。用 model 判斷會把那 21 則標成 harness。636 則 `isApiErrorMessage: true` 的 model 全是 `<synthetic>`，
+  沒有 model 不是 `<synthetic>` 的。
+- 錯誤訊息保留原文並加 `[api error]` 前綴，標在 `harness:` 角色下：錯誤種類與 reset 時間就是使用者回顧時要看的資訊，
+  原文都在一行內。事件仍是 assistant 訊息（`AssistantMessage.IsAPIError`），所以 `stats` 的 API 呼叫數、`benchmark`
+  的讀取不受影響。`context` 格式用 `H:` 前綴。
+- `No response requested.`（39 則，`<synthetic>`、`isApiErrorMessage: false`）仍以 `assistant:` 印出。它也是 harness 寫的，
+  但沒有結構欄位可以把它跟模型的真實回覆分開，只有文字比對可用；這次不處理。
+- 圖片佔位符（`[Image: …]`，帶 `isMeta` 與 `turnCompanion`）的行為不變，有測試釘住。
+
 ## 1. `noiseTypes` 漏了 8 個 CLI 後來才加的 entry type
 
 `noiseTypes` 是手寫的白名單，收 13 個型別。實測出現、不在名單裡的有 8 個：

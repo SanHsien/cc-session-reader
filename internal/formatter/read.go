@@ -76,7 +76,16 @@ func renderReadEvents(events []session.Event, rc renderContext) error {
 			}
 			hasText := strings.TrimSpace(event.Assistant.Text) != ""
 			hasTools := len(event.Assistant.ToolUses) > 0
-			if hasText {
+			isAPIError := hasText && event.Assistant.IsAPIError
+			switch {
+			case isAPIError:
+				rendered := renderAPIError(event.Assistant)
+				flush()
+				writeEventBlock(rc, event.Timestamp, rendered.role, rendered.body, true)
+				if rc.sink != nil {
+					rc.sink(CategoryUserText, rendered.body)
+				}
+			case hasText:
 				flush()
 				writeEventBlock(rc, event.Timestamp, "assistant", event.Assistant.Text, false)
 				if rc.sink != nil {
@@ -86,7 +95,7 @@ func renderReadEvents(events []session.Event, rc renderContext) error {
 			for _, tool := range event.Assistant.ToolUses {
 				pendingTools = append(pendingTools, summarizeToolUse(tool))
 			}
-			if hasText && !hasTools {
+			if hasText && !hasTools && !isAPIError {
 				fmt.Fprintln(rc.out)
 			}
 
@@ -99,8 +108,22 @@ func renderReadEvents(events []session.Event, rc renderContext) error {
 	return nil
 }
 
+func condenseAnsweredQuestion(pendingTools *[]pendingTool, tool *session.ToolResult) {
+	if tool == nil || tool.ToolUseID == "" {
+		return
+	}
+	for i := range *pendingTools {
+		pt := &(*pendingTools)[i]
+		if pt.toolUseID == tool.ToolUseID && pt.name == session.ToolAskUserQuestion {
+			pt.summary = fmt.Sprintf("[%s#%s] (answered below)", session.ToolAskUserQuestion, session.ToolShortID(pt.toolUseID))
+			return
+		}
+	}
+}
+
 func handleToolResultRead(event session.Event, pendingTools *[]pendingTool, flushFn func(), rc renderContext) {
 	if event.User != nil && event.User.IsAnswer {
+		condenseAnsweredQuestion(pendingTools, event.Tool)
 		flushFn()
 		writeEventBlock(rc, event.Timestamp, "user (answer)", event.User.Text, true)
 		if rc.sink != nil {

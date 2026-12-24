@@ -7,6 +7,7 @@ import (
 
 	"github.com/Mapleeeeeeeeeee/cc-session-reader/internal/formatter"
 	"github.com/Mapleeeeeeeeeee/cc-session-reader/internal/session"
+	"github.com/Mapleeeeeeeeeee/cc-session-reader/internal/tokens"
 )
 
 // ToolStats tracks per-tool usage metrics accumulated during ComputeStats.
@@ -14,6 +15,9 @@ type ToolStats struct {
 	CallCount   int
 	InputChars  int
 	ResultChars int
+	// CJKChars is how many of InputChars + ResultChars are CJK runes, which
+	// cost more tokens per character than the rest.
+	CJKChars int
 }
 
 type StatsResult struct {
@@ -32,7 +36,27 @@ type StatsResult struct {
 	APICallCount      int
 	UserTurnCount     int
 
+	// Cache write tokens summed over the same de-duplicated API calls as
+	// APICallCount, split by cache TTL. Unclassified is the part of
+	// cache_creation_input_tokens that the TTL breakdown does not account for.
+	CacheWrite5mTokens           int
+	CacheWrite1hTokens           int
+	CacheWriteUnclassifiedTokens int
+
 	CompactCount int
+}
+
+// OneHourCacheWriteShare returns the share of this session's cache write
+// tokens that used the 1-hour TTL. Unclassified tokens count as 5-minute
+// writes, the way Claude Code prices them. ok is false when the transcript has
+// no TTL breakdown, because then the share is unknown rather than 0.
+func (s StatsResult) OneHourCacheWriteShare() (share float64, ok bool) {
+	classified := s.CacheWrite5mTokens + s.CacheWrite1hTokens
+	if classified == 0 {
+		return 0, false
+	}
+	total := classified + s.CacheWriteUnclassifiedTokens
+	return float64(s.CacheWrite1hTokens) / float64(total), true
 }
 
 // ComputeStats walks events once to accumulate RAW-side accounting (every
@@ -59,6 +83,7 @@ func ComputeStats(events []session.Event) StatsResult {
 	perTool := map[string]*ToolStats{}
 	toolUseNames := map[string]string{}
 	var lastContextTokens, totalOutputTokens, apiCallCount, compactCount, userTurnCount int
+	var cacheWrite5m, cacheWrite1h, cacheWriteUnclassified int
 	var prevUsage *session.Usage
 
 	for _, event := range events {
@@ -129,6 +154,9 @@ func ComputeStats(events []session.Event) StatsResult {
 				lastContextTokens = u.ContextTokens()
 				totalOutputTokens += u.OutputTokens
 				apiCallCount++
+				cacheWrite5m += u.CacheWrite5mTokens
+				cacheWrite1h += u.CacheWrite1hTokens
+				cacheWriteUnclassified += max(0, u.CacheCreationInputTokens-u.CacheWrite5mTokens-u.CacheWrite1hTokens)
 				prevUsage = u
 			}
 			if strings.TrimSpace(event.Assistant.Text) != "" {
@@ -153,6 +181,7 @@ func ComputeStats(events []session.Event) StatsResult {
 				}
 				ts.CallCount++
 				ts.InputChars += utf8.RuneCountInString(rawJSON)
+				ts.CJKChars += tokens.CountCJKRunes(rawJSON)
 			}
 
 		case session.EventToolResult:
@@ -182,6 +211,7 @@ func ComputeStats(events []session.Event) StatsResult {
 				perTool[toolName] = ts
 			}
 			ts.ResultChars += utf8.RuneCountInString(event.Tool.Text)
+			ts.CJKChars += tokens.CountCJKRunes(event.Tool.Text)
 		}
 	}
 
@@ -217,6 +247,11 @@ func ComputeStats(events []session.Event) StatsResult {
 		TotalOutputTokens: totalOutputTokens,
 		APICallCount:      apiCallCount,
 		UserTurnCount:     userTurnCount,
-		CompactCount:      compactCount,
+
+		CacheWrite5mTokens:           cacheWrite5m,
+		CacheWrite1hTokens:           cacheWrite1h,
+		CacheWriteUnclassifiedTokens: cacheWriteUnclassified,
+
+		CompactCount: compactCount,
 	}
 }

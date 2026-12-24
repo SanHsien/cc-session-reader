@@ -50,6 +50,43 @@ func TestParseLine_AssistantBlocks(t *testing.T) {
 	}
 }
 
+func TestParseLine_AssistantUsage_GivenCacheCreationBreakdown_ThenSplitsCacheWriteByTTL(t *testing.T) {
+	tests := []struct {
+		name   string
+		usage  string
+		want5m int
+		want1h int
+	}{
+		{
+			name:   "GivenBothTTLs",
+			usage:  `{"input_tokens":2,"cache_creation_input_tokens":1500,"cache_read_input_tokens":9000,"output_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":1000}}`,
+			want5m: 500,
+			want1h: 1000,
+		},
+		{
+			name:   "GivenBreakdownFieldMissing",
+			usage:  `{"input_tokens":2,"cache_creation_input_tokens":1500,"cache_read_input_tokens":9000,"output_tokens":40}`,
+			want5m: 0,
+			want1h: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			event := parseLine(t, `{"type":"assistant","timestamp":"2026-05-28T00:00:01Z","message":{"role":"assistant","content":"hi","usage":`+tt.usage+`}}`)
+			u := event.Assistant.Usage
+			if u == nil {
+				t.Fatal("usage is nil")
+			}
+			if u.CacheCreationInputTokens != 1500 {
+				t.Errorf("CacheCreationInputTokens = %d, want 1500", u.CacheCreationInputTokens)
+			}
+			if u.CacheWrite5mTokens != tt.want5m || u.CacheWrite1hTokens != tt.want1h {
+				t.Errorf("cache write 5m/1h = %d/%d, want %d/%d", u.CacheWrite5mTokens, u.CacheWrite1hTokens, tt.want5m, tt.want1h)
+			}
+		})
+	}
+}
+
 func TestParseLine_ToolResultStringContent(t *testing.T) {
 	event := parseLine(t, `{"type":"user","timestamp":"2026-05-28T00:00:02Z","toolUseResult":{"success":true,"commandName":"Bash"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"ok"}]}}`)
 	if event.Kind != session.EventToolResult {
@@ -124,8 +161,8 @@ func TestParseLine_ToolResult_GivenExitCodeZero_ThenNotSniffedAsFailed(t *testin
 }
 
 // TestParseLine_ToolResult_GivenExitCodeMentionedMidSentence_ThenNotSniffedAsFailed
-// guards the nonZeroExitCodeLine regex anchor `(?m)^Exit code (\d+)\s*$`: it
-// only matches a bare "Exit code N" line, not the phrase appearing inside
+// guards the nonZeroExitCodeLine regex anchor `^Exit code (\d+)\s*$`: it
+// only matches a bare "Exit code N" first line, not the phrase appearing inside
 // other text. This protects against a future edit that loosens the anchor
 // (e.g. dropping `^`/`$` or switching to a plain substring match), which
 // would sniff any result mentioning "Exit code 1" as FAILED regardless of
@@ -377,8 +414,39 @@ func TestReadAll_GivenReadToolResultWithoutCommandName_ThenBareOkSuppressionAppl
 
 func TestParseLine_UserAnswer(t *testing.T) {
 	event := parseLine(t, `{"type":"user","toolUseResult":{"success":true},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-3","content":"User has answered your questions: ship it"}]}}`)
-	if event.User == nil || !event.User.IsAnswer || event.User.Text != "User has answered your questions: ship it" {
+	if event.User == nil || !event.User.IsAnswer || event.User.Text != "ship it" {
 		t.Fatalf("user answer = %#v", event.User)
+	}
+}
+
+func TestReadAll_AskUserQuestionStructuredAndNotes(t *testing.T) {
+	// Regression: "The user answered:" (custom free-text / notes) was previously
+	// missed by prefix matching and truncated at 80 runes as a regular tool result.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ask.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Which mode?"},{"question":"Add note?"}]}}]}}`,
+		`{"type":"user","timestamp":"2026-05-28T00:00:01Z","toolUseResult":{"questions":[{"question":"Which mode?"},{"question":"Add note?"}],"answers":{"Which mode?":"custom mode"},"annotations":{"Add note?":{"notes":"keep it simple"}}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ask-1","content":"The user answered: \"Which mode?\"=\"custom mode\", \"Add note?\"=(no option selected) notes: keep it simple. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say."}]}}`,
+		`{"type":"assistant","timestamp":"2026-05-28T00:00:02Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"ask-2","name":"AskUserQuestion","input":{"questions":[{"question":"Proceed?"}]}}]}}`,
+		`{"type":"user","timestamp":"2026-05-28T00:00:03Z","toolUseResult":"User rejected tool use","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ask-2","content":"The user did not answer the questions."}]}}`,
+	}, "\n")
+	if err := os.WriteFile(path, []byte(lines+"\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	events, err := ReadAll(path)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if len(events) < 4 {
+		t.Fatalf("got %d events, want 4", len(events))
+	}
+	ans := events[1].User
+	wantAns := "Q1: Which mode? -> custom mode\nQ2: Add note? -> (未選選項) (note: keep it simple)"
+	if ans == nil || !ans.IsAnswer || ans.Text != wantAns {
+		t.Fatalf("structured answer = %#v, want %q", ans, wantAns)
+	}
+	if events[3].User != nil && events[3].User.IsAnswer {
+		t.Fatalf("declined AskUserQuestion must not be marked IsAnswer: %#v", events[3].User)
 	}
 }
 
@@ -1202,6 +1270,29 @@ func TestScanHeader_GivenInterruptedToolCallSentinel_ThenTreatsItAsNoiseNotAProm
 	want := "[/cc-session inherit 9cd01951]"
 	if info.FirstUserPrompt != want {
 		t.Fatalf("FirstUserPrompt = %q, want %q (interrupted-request sentinel must not be mistaken for a real prompt)", info.FirstUserPrompt, want)
+	}
+}
+
+// Regression: api-request-blob records were emitted as duplicate conversation messages (v0.1.82)
+func TestParseLine_GivenNonConversationTypeCarryingMessage_WhenParsed_ThenEmitsNoEvent(t *testing.T) {
+	tests := map[string]string{
+		"api-request-blob copy of a user request":      `{"type":"api-request-blob","hash":"a","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`,
+		"api-request-blob copy of an assistant reply":  `{"type":"api-request-blob","hash":"b","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
+		"api-request-blob copy of a system prompt":     `{"type":"api-request-blob","hash":"c","message":{"role":"system","content":[{"type":"text","text":"rules"}]}}`,
+		"unlisted type with a user-role message":       `{"type":"some-future-record","message":{"role":"user","content":"hello"}}`,
+		"unlisted type with an assistant-role message": `{"type":"some-future-record","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
+		"unlisted type with a tool_result":             `{"type":"some-future-record","toolUseResult":{"success":true},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}}`,
+	}
+	for name, line := range tests {
+		t.Run(name, func(t *testing.T) {
+			event, ok, err := ParseLine([]byte(line))
+			if err != nil {
+				t.Fatalf("ParseLine returned error: %v", err)
+			}
+			if ok {
+				t.Fatalf("ParseLine emitted a %s event, want none", event.Kind)
+			}
+		})
 	}
 }
 

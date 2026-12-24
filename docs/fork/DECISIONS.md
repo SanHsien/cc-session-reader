@@ -48,3 +48,21 @@
 - **修正**：TUI 的讀取與 Context 都改帶 `--max-lines 0`（CLI `read`、`context` 預設 200 行不變）；Windows 啟動 TUI 時對 stdout 開 VT 處理，離開時還原原本的主控台模式，開不起來就不輸出色碼與游標控制碼。測試 `TestReadAndDisplaySession_GivenOver200Lines_ThenShowAllReachesLastMessageWithoutTruncation`、`TestHandleContextForSession_GivenOver200Lines_ThenShowAllReachesLastMessageWithoutTruncation`、`TestANSISequence_GivenUnavailableVT_ThenOmitsColorAndCursorEscapes`。
 - **修正後重驗（同一份假會話、同一種主控台）**：列表中文預覽不亂碼、選取列以青色顯示、沒有色碼亂字；按 a 一路顯示到尾行，沒有截斷提示，第 118～120 則與尾訊息依序出現、沒有重複；q 返回會話列表；再按 q 離開後，啟動前印的標記與整段輸出都還在終端歷史裡。列表按 C 進 Context、再按 a，也一路顯示到尾訊息，沒有截斷提示。VT 開不起來時（例如 stdout 被導向）不送游標上移碼，代價是每次移動選取都會把列表往下重印一次。
 - **操作注意**：注音輸入法開著時，送進主控台的 `a` 會被組字成「ㄇ」，要先切成英文模式；這是輸入法行為，不是本程式的問題。
+
+## 2026-12-25：上游 v0.1.94 審查（`7a60e5c`..`53f136d`，12 個 commit、PR #20–#31）
+
+整批採用，以 `git diff v0.1.82 基線..v0.1.94` 三方套用。12 筆 commit 與 PR #20–#31 一一對應，沒有新 issue。
+
+| 項目 | 判定 | 內容 |
+| --- | --- | --- |
+| #21、#25、#29 | 採用 | 會話判讀修正：只有 user／assistant 紀錄算對話、harness 文字不再標成使用者、排隊送出的提示不再遺失、去掉假的 FAILED 標記。 |
+| #24、#27、#28、#30 | 採用 | `read`／`expand` 可看到 advisor 諮詢、子代理交回的報告、延後的 task 結果，以及存在會話旁的 Bash 輸出。 |
+| #22 | 採用 | 新增 `drift` 指令，列出讀取器還沒有規則的紀錄形狀。與本線的 `ui`／`tui` 指令並存。 |
+| #20、#23、#26、#31 | 採用 | 價格表對齊官方、快取寫入依實測 1 小時 TTL 比例計價、估算校正；加入 Opus 5.6、Sonnet 5.6。 |
+
+- **衝突**：`README.md` 保留本線版本；`commands.go` 兩邊指令都留；`docs/benchmark.md` 保留語言切換列、內文用上游版。`README.zh-TW.md` 本線沒有此檔，略過。
+- **安全檢查**：掃新增行的行程啟動、網路呼叫、刪檔、環境變數與編碼內容，只有測試用的假圖片資料與文件網址，沒有新端點或行程。
+- **驗收**：`go build ./...`、`go vet ./...`、`go test ./...` 通過；完整 `tools/dev_check.ps1` 通過。沒有用真實私人會話比對輸出。
+- **同名分支**：本機 `feat/models-5-6`（`26d5cef`，未推送）也加了 5.6 模型，內容已被 #31 涵蓋；該分支不是本輪建立，未動。
+- **文件鏡像**：上游新增內容的另一語言鏡像未補，列在 `ROADMAP.md`。
+- **水位**：commit → `53f136d`，release v0.1.82 → v0.1.94，PR 19 → 31，issue 維持 0。
