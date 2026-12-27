@@ -4,6 +4,8 @@
 
 **Status:** Implemented.
 
+> This translation stops at decision 6 (2026-08-30). Decision 7 and the samples added in 2026-09 and 2026-11 are only in the [Chinese original](adr-008-harness-event-drift.md).
+
 The reader recognizes Claude Code transcript events by matching literal strings. Those strings change, and several already had. An audit of 120 transcripts from the latest 60 days (35,940 entries) found three categories of drift. This ADR records six decisions.
 
 | # | Decision | Impact |
