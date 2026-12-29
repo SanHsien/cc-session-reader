@@ -8,3 +8,6 @@ dist/
 /cc-session
 .claude/
 /upstream-review-report.md
+
+# Reports written by the maintenance tools; rerun the tool to get a fresh one.
+/dependency-freshness-report.md
